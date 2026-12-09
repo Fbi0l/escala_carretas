@@ -1,0 +1,45 @@
+name: Manter o banco ativo
+
+# O plano gratuito do Supabase pausa o projeto depois de uns dias sem uso.
+# A cada 3 dias este workflow faz uma consulta simples ao banco com a chave PUBLICAVEL
+# (a mesma do site). Visitante sem login nao le nada: a resposta e vazia ou "sem permissao",
+# mas a consulta chega ao banco e conta como uso. Nao precisa de senha nem de segredo.
+
+on:
+  schedule:
+    # Dias 1, 4, 7... de cada mes, 08h37 em Fortaleza (11h37 UTC; fora do minuto 0 para nao atrasar).
+    - cron: '37 11 */3 * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  consulta:
+    name: Consulta ao banco
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: config.js
+          sparse-checkout-cone-mode: false
+
+      - name: Consultar o banco
+        run: |
+          # Endereco e chave publicavel lidos do proprio site, para nao repetir aqui.
+          url=$(grep -oE 'https://[a-z0-9]+\.supabase\.co' config.js | head -1)
+          chave=$(grep -oE 'sb_publishable_[A-Za-z0-9_-]+' config.js | head -1)
+          if [ -z "$url" ] || [ -z "$chave" ]; then
+            echo "::error::Nao achei o endereco ou a chave publicavel em config.js"; exit 1
+          fi
+          codigo=$(curl -sS -m 30 --retry 3 --retry-delay 20 -o resposta.txt -w '%{http_code}' \
+            "$url/rest/v1/carretas?select=*&limit=1" -H "apikey: $chave")
+          echo "Resposta do banco: HTTP $codigo"; head -c 300 resposta.txt; echo
+          # 2xx/4xx: o banco respondeu (vazio ou "sem permissao" e o esperado).
+          # 5xx ou 540: o projeto esta fora do ar ou pausado; reative no painel do Supabase.
+          if [ "$codigo" -ge 500 ] || [ "$codigo" = "000" ]; then
+            echo "::error::O banco nao respondeu (HTTP $codigo). Confira se o projeto foi pausado no painel do Supabase."
+            exit 1
+          fi
